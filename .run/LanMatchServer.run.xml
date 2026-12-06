@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="局域网联机服务" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="edu.hitsz.server.MatchServer" />
+    <option name="PROGRAM_PARAMETERS" value="8888 0.0.0.0" />
+    <module name="AircraftWar-Server.match-server.main" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

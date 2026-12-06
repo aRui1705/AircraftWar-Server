@@ -1,0 +1,9 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="模拟器联机服务" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="edu.hitsz.server.EmulatorMatchServer" />
+    <module name="AircraftWar-Server.match-server.main" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>
