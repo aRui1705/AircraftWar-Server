@@ -36,7 +36,19 @@ final class MatchRoom {
     /** 记录本局有效分数，在双方都结束时结算。 */
     synchronized void receive(PlayerConnection connection, String line) throws IOException {
         Participant player = connection == first.connection ? first : second;
-        if (closed || player.finished) {
+        if (closed) {
+            return;
+        }
+        Participant opponent = player == first ? second : first;
+        if ("QUIT".equals(line)) {
+            try {
+                opponent.connection.send("QUIT");
+            } finally {
+                disconnect();
+            }
+            return;
+        }
+        if (player.finished) {
             return;
         }
 
@@ -60,7 +72,6 @@ final class MatchRoom {
         if (first.finished && second.finished) {
             sendResult();
         } else {
-            Participant opponent = player == first ? second : first;
             opponent.connection.send("SCORE:" + score);
             if (end) {
                 // 只有结束时对手仍在比赛的玩家需要显示等待提示。
