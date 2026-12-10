@@ -16,7 +16,7 @@ public class MatchServer {
 
     public static void main(String[] args) throws IOException {
         String bindAddress = args.length > 1 ? args[1] : LOOPBACK_ADDRESS;
-        listen(portFromArgs(args), bindAddress);
+        listen(portFromArgs(args), bindAddress, args.length > 2 && "--lan-http-accounts".equals(args[2]));
     }
 
     static int portFromArgs(String[] args) {
@@ -24,9 +24,9 @@ public class MatchServer {
     }
 
     /** 在指定地址和端口监听，匹配规则与连接来源无关。 */
-    static void listen(int port, String bindAddress) throws IOException {
+    static void listen(int port, String bindAddress, boolean lanHttpAccounts) throws IOException {
         Matchmaker matchmaker = new Matchmaker();
-        RankHttpServer.start();
+        RankHttpServer.start(lanHttpAccounts);
         try (ServerSocket server = new ServerSocket(
                 port, 2, InetAddress.getByName(bindAddress))) {
             System.out.println("Match server listening on " + server.getLocalSocketAddress());

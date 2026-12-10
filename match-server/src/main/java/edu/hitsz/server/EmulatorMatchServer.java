@@ -16,7 +16,7 @@ public final class EmulatorMatchServer {
             forwardings[i].start();
         }
         try {
-            MatchServer.listen(port, MatchServer.LOOPBACK_ADDRESS);
+            MatchServer.listen(port, MatchServer.LOOPBACK_ADDRESS, true);
         } finally {
             for (Thread forwarding : forwardings) {
                 forwarding.interrupt();

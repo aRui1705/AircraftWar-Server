@@ -8,6 +8,8 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,35 +24,112 @@ import java.util.concurrent.Executors;
 public final class RankHttpServer {
     public static final int PORT = 8080;
 
-    public static void start() throws IOException {
-        HttpServer server = HttpServer.create(
-                new InetSocketAddress("0.0.0.0", PORT), 0);
-        server.createContext("/rank", RankHttpServer::handle);
-        server.setExecutor(Executors.newCachedThreadPool(runnable -> {
-            Thread thread = new Thread(runnable, "cloud-rank");
-            thread.setDaemon(true);
-            return thread;
-        }));
-        server.start();
-        System.out.println("Cloud rank listening on :" + PORT);
+    public static void start(boolean lanHttpAccounts) throws IOException {
+        try {
+            RankStore.initialize();
+            AccountStore.initialize();
+        } catch (SQLException e) {
+            throw new IOException("Could not initialize account and leaderboard storage", e);
+        }
+        HttpServer ranking = HttpServer.create(new InetSocketAddress("0.0.0.0", PORT), 32);
+        HttpServer accounts;
+        try {
+            // The HTTPS reverse proxy is the only public entry for credentials and score writes.
+            accounts = HttpServer.create(new InetSocketAddress("127.0.0.1", 8081), 32);
+        } catch (IOException e) {
+            ranking.stop(0);
+            throw e;
+        }
+        ranking.createContext("/rank", exchange ->
+                handle(exchange, lanHttpAccounts && isLocalPeer(exchange)));
+        if (lanHttpAccounts) {
+            ranking.createContext("/accounts", exchange -> handle(exchange, isLocalPeer(exchange)));
+            ranking.createContext("/sessions", exchange -> handle(exchange, isLocalPeer(exchange)));
+            // Limit concurrent password hashing on the local HTTP listener.
+            ranking.setExecutor(Executors.newFixedThreadPool(4));
+            System.out.println("Local HTTP accounts available on port " + PORT);
+        }
+        accounts.createContext("/rank", exchange -> handle(exchange, true));
+        accounts.createContext("/accounts", exchange -> handle(exchange, true));
+        accounts.createContext("/sessions", exchange -> handle(exchange, true));
+        accounts.setExecutor(Executors.newFixedThreadPool(4));
+        ranking.start();
+        accounts.start();
+        System.out.println("Cloud rank :8080, HTTPS proxy upstream 127.0.0.1:8081");
     }
 
-    private static void handle(HttpExchange exchange) throws IOException {
+    private static boolean isLocalPeer(HttpExchange exchange) {
+        java.net.InetAddress address = exchange.getRemoteAddress().getAddress();
+        return address.isLoopbackAddress() || address.isSiteLocalAddress();
+    }
+
+    private static void handle(HttpExchange exchange, boolean accountRoutes) throws IOException {
         try {
             String method = exchange.getRequestMethod();
-            if ("OPTIONS".equals(method)) {
-                respond(exchange, 204, "");
-            } else if ("POST".equals(method)) {
-                handlePost(exchange);
-            } else {
+            String path = exchange.getRequestURI().getPath();
+            if ("/rank".equals(path) && "GET".equals(method)) {
                 handleGet(exchange);
+            } else if (accountRoutes && "/rank".equals(path) && "POST".equals(method)) {
+                handlePost(exchange);
+            } else if (accountRoutes && ("/accounts".equals(path) || "/sessions".equals(path))) {
+                handleAccount(exchange, path, method);
+            } else {
+                respond(exchange, 405, "{\"ok\":false}");
             }
-        } catch (RuntimeException e) {
-            System.out.println("Cloud rank request failed: " + e.getMessage());
+        } catch (SQLException | GeneralSecurityException e) {
+            System.err.println("Account or leaderboard storage failure: " + e.getClass().getSimpleName());
             respond(exchange, 500, "{\"ok\":false}");
         } finally {
             exchange.close();
         }
+    }
+
+    private static void handleAccount(HttpExchange exchange, String path, String method)
+            throws IOException, SQLException, GeneralSecurityException {
+        if ("/sessions".equals(path) && "DELETE".equals(method)) {
+            AccountStore.revoke(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(exchange, 204, "");
+            return;
+        }
+        if ("/sessions".equals(path) && "GET".equals(method)) {
+            long id = authenticate(exchange);
+            respond(exchange, id == 0 ? 401 : 200, "{\"accountId\":" + id + "}");
+            return;
+        }
+        if (!"POST".equals(method)) {
+            respond(exchange, 405, "{}");
+            return;
+        }
+        Map<String, String> form = readForm(exchange);
+        if (form == null) return;
+        String username = form.getOrDefault("username", "");
+        String password = form.getOrDefault("password", "");
+        if (!username.matches("[a-zA-Z0-9_]{3,32}") || password.length() < 8 || password.length() > 128) {
+            respond(exchange, 400, "{}");
+            return;
+        }
+        boolean register = "/accounts".equals(path);
+        AccountStore.Session session = register ? AccountStore.register(username, password)
+                : AccountStore.login(username, password);
+        if (session == null) {
+            respond(exchange, register ? 409 : 401, "{}");
+            return;
+        }
+        respond(exchange, register ? 201 : 200, "{\"accountId\":" + session.accountId
+                + ",\"token\":\"" + session.token + "\"}");
+    }
+
+    private static long authenticate(HttpExchange exchange) throws SQLException, GeneralSecurityException {
+        return AccountStore.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
+    }
+
+    private static Map<String, String> readForm(HttpExchange exchange) throws IOException {
+        byte[] body = exchange.getRequestBody().readNBytes(4097);
+        if (body.length > 4096) {
+            respond(exchange, 413, "{}");
+            return null;
+        }
+        return parseForm(new String(body, StandardCharsets.UTF_8));
     }
 
     private static void handleGet(HttpExchange exchange) throws IOException {
@@ -67,27 +146,40 @@ public final class RankHttpServer {
             }
             json.append("{\"name\":\"").append(escape(entry.name))
                     .append("\",\"score\":").append(entry.score)
-                    .append(",\"time\":\"").append(escape(entry.time))
-                    .append("\"}");
+                    .append(",\"time\":\"").append(escape(entry.time)).append('"');
+            if (entry.account != null) {
+                json.append(",\"account\":\"").append(escape(entry.account)).append('"');
+            }
+            json.append('}');
         }
         json.append("]}");
         respond(exchange, 200, json.toString());
     }
 
-    private static void handlePost(HttpExchange exchange) throws IOException {
-        String body = new String(exchange.getRequestBody().readAllBytes(),
-                StandardCharsets.UTF_8);
-        Map<String, String> form = parseForm(body);
-        String difficulty = form.getOrDefault("difficulty", "普通");
-        String name = form.getOrDefault("name", "Player");
-        int score;
-        try {
-            score = Integer.parseInt(form.getOrDefault("score", "0"));
-        } catch (NumberFormatException e) {
-            respond(exchange, 400, "{\"ok\":false}");
+    private static void handlePost(HttpExchange exchange)
+            throws IOException, SQLException, GeneralSecurityException {
+        long accountId = authenticate(exchange);
+        if (accountId == 0) {
+            respond(exchange, 401, "{}");
             return;
         }
-        RankStore.add(difficulty, name, score);
+        Map<String, String> form = readForm(exchange);
+        if (form == null) return;
+        String difficulty = form.getOrDefault("difficulty", "");
+        String recordId = form.getOrDefault("recordId", "");
+        int score;
+        try {
+            score = Integer.parseInt(form.getOrDefault("score", ""));
+        } catch (NumberFormatException e) {
+            respond(exchange, 400, "{}");
+            return;
+        }
+        if (score < 0 || !List.of("简单", "普通", "困难").contains(difficulty)
+                || !recordId.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+            respond(exchange, 400, "{}");
+            return;
+        }
+        RankStore.add(difficulty, form.get("name"), score, accountId, recordId);
         respond(exchange, 200, "{\"ok\":true}");
     }
 
@@ -126,11 +218,12 @@ public final class RankHttpServer {
     private static void respond(HttpExchange exchange, int status, String body)
             throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.getResponseHeaders().add("Content-Type",
                 "application/json; charset=utf-8");
         exchange.getResponseHeaders().add("Access-Control-Allow-Origin", "*");
         exchange.getResponseHeaders().add("Access-Control-Allow-Methods",
-                "GET, POST, OPTIONS");
+                "GET, POST, DELETE, OPTIONS");
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         if (bytes.length > 0) {
             try (OutputStream output = exchange.getResponseBody()) {
