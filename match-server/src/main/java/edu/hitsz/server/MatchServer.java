@@ -26,6 +26,7 @@ public class MatchServer {
     /** 在指定地址和端口监听，匹配规则与连接来源无关。 */
     static void listen(int port, String bindAddress) throws IOException {
         Matchmaker matchmaker = new Matchmaker();
+        RankHttpServer.start();
         try (ServerSocket server = new ServerSocket(
                 port, 2, InetAddress.getByName(bindAddress))) {
             System.out.println("Match server listening on " + server.getLocalSocketAddress());

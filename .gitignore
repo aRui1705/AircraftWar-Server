@@ -13,3 +13,9 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# 云排行榜运行时数据与日志
+cloud-rank.tsv
+cloud-rank.db
+server.log
+server.err.log
