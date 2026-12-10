@@ -42,6 +42,8 @@ public final class RankHttpServer {
         }
         ranking.createContext("/rank", exchange ->
                 handle(exchange, lanHttpAccounts && isLocalPeer(exchange)));
+        ranking.createContext("/coins", exchange ->
+                handleCoins(exchange, lanHttpAccounts && isLocalPeer(exchange)));
         if (lanHttpAccounts) {
             ranking.createContext("/accounts", exchange -> handle(exchange, isLocalPeer(exchange)));
             ranking.createContext("/sessions", exchange -> handle(exchange, isLocalPeer(exchange)));
@@ -52,6 +54,7 @@ public final class RankHttpServer {
         accounts.createContext("/rank", exchange -> handle(exchange, true));
         accounts.createContext("/accounts", exchange -> handle(exchange, true));
         accounts.createContext("/sessions", exchange -> handle(exchange, true));
+        accounts.createContext("/coins", exchange -> handleCoins(exchange, true));
         accounts.setExecutor(Executors.newFixedThreadPool(4));
         ranking.start();
         accounts.start();
@@ -79,6 +82,73 @@ public final class RankHttpServer {
         } catch (SQLException | GeneralSecurityException e) {
             System.err.println("Account or leaderboard storage failure: " + e.getClass().getSimpleName());
             respond(exchange, 500, "{\"ok\":false}");
+        } finally {
+            exchange.close();
+        }
+    }
+
+    /**
+     * 账号金币接口。
+     *
+     * GET  /coins            查询余额
+     * POST /coins/earn       结算奖励  amount=..
+     * POST /coins/spend      商城扣费  amount=..
+     */
+    private static void handleCoins(HttpExchange exchange, boolean enabled)
+            throws IOException {
+        try {
+            if (!enabled) {
+                respond(exchange, 403, "{}");
+                return;
+            }
+            long accountId = authenticate(exchange);
+            if (accountId == 0) {
+                respond(exchange, 401, "{}");
+                return;
+            }
+            String method = exchange.getRequestMethod();
+            String path = exchange.getRequestURI().getPath();
+
+            if ("GET".equals(method)) {
+                respond(exchange, 200,
+                        "{\"coins\":" + AccountStore.coins(accountId) + "}");
+                return;
+            }
+            if (!"POST".equals(method)) {
+                respond(exchange, 405, "{}");
+                return;
+            }
+
+            Map<String, String> form = readForm(exchange);
+            if (form == null) {
+                return;
+            }
+            int amount;
+            try {
+                amount = Integer.parseInt(form.getOrDefault("amount", ""));
+            } catch (NumberFormatException e) {
+                respond(exchange, 400, "{}");
+                return;
+            }
+            if (amount <= 0 || amount > 100000) {
+                respond(exchange, 400, "{}");
+                return;
+            }
+
+            if (path.endsWith("/earn")) {
+                int total = AccountStore.addCoins(accountId, amount);
+                respond(exchange, 200, "{\"coins\":" + total + "}");
+            } else if (path.endsWith("/spend")) {
+                boolean ok = AccountStore.spendCoins(accountId, amount);
+                respond(exchange, ok ? 200 : 409,
+                        "{\"ok\":" + ok + ",\"coins\":"
+                                + AccountStore.coins(accountId) + "}");
+            } else {
+                respond(exchange, 404, "{}");
+            }
+        } catch (SQLException | GeneralSecurityException e) {
+            System.err.println("Coin storage failure: " + e.getClass().getSimpleName());
+            respond(exchange, 500, "{}");
         } finally {
             exchange.close();
         }

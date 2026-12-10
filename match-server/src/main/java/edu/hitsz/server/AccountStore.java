@@ -144,6 +144,66 @@ final class AccountStore {
             sql.executeUpdate("CREATE TABLE IF NOT EXISTS account_sessions (token_hash BLOB PRIMARY KEY,"
                     + " account_id INTEGER NOT NULL REFERENCES accounts(id), expires_at INTEGER NOT NULL)");
             sql.executeUpdate("DELETE FROM account_sessions WHERE expires_at <= " + System.currentTimeMillis() / 1000);
+            sql.executeUpdate("CREATE TABLE IF NOT EXISTS account_coins ("
+                    + " account_id INTEGER PRIMARY KEY,"
+                    + " coins INTEGER NOT NULL DEFAULT 0)");
+        }
+    }
+
+    /** 当前账号金币余额。 */
+    static int coins(long accountId) throws SQLException {
+        try (Connection db = open();
+             PreparedStatement query = db.prepareStatement(
+                     "SELECT coins FROM account_coins WHERE account_id=?")) {
+            query.setLong(1, accountId);
+            try (ResultSet row = query.executeQuery()) {
+                return row.next() ? row.getInt(1) : 0;
+            }
+        }
+    }
+
+    /** 结算奖励：累加金币并返回新余额。 */
+    static int addCoins(long accountId, int amount) throws SQLException {
+        if (amount <= 0) {
+            return coins(accountId);
+        }
+        try (Connection db = open()) {
+            db.setAutoCommit(false);
+            try (PreparedStatement update = db.prepareStatement(
+                    "INSERT INTO account_coins(account_id, coins) VALUES(?, ?)"
+                            + " ON CONFLICT(account_id) DO UPDATE SET coins = coins + excluded.coins")) {
+                update.setLong(1, accountId);
+                update.setInt(2, amount);
+                update.executeUpdate();
+            }
+            int total = 0;
+            try (PreparedStatement query = db.prepareStatement(
+                    "SELECT coins FROM account_coins WHERE account_id=?")) {
+                query.setLong(1, accountId);
+                try (ResultSet row = query.executeQuery()) {
+                    if (row.next()) {
+                        total = row.getInt(1);
+                    }
+                }
+            }
+            db.commit();
+            return total;
+        }
+    }
+
+    /** 商城扣费：余额不足时返回 false，扣费与校验在同一条 UPDATE 里完成。 */
+    static boolean spendCoins(long accountId, int amount) throws SQLException {
+        if (amount <= 0) {
+            return false;
+        }
+        try (Connection db = open();
+             PreparedStatement update = db.prepareStatement(
+                     "UPDATE account_coins SET coins = coins - ?"
+                             + " WHERE account_id = ? AND coins >= ?")) {
+            update.setInt(1, amount);
+            update.setLong(2, accountId);
+            update.setInt(3, amount);
+            return update.executeUpdate() > 0;
         }
     }
 
