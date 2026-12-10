@@ -41,12 +41,12 @@ public final class RankHttpServer {
             throw e;
         }
         ranking.createContext("/rank", exchange ->
-                handle(exchange, lanHttpAccounts && isLocalPeer(exchange)));
+                handle(exchange, lanHttpAccounts));
         ranking.createContext("/coins", exchange ->
-                handleCoins(exchange, lanHttpAccounts && isLocalPeer(exchange)));
+                handleCoins(exchange, lanHttpAccounts));
         if (lanHttpAccounts) {
-            ranking.createContext("/accounts", exchange -> handle(exchange, isLocalPeer(exchange)));
-            ranking.createContext("/sessions", exchange -> handle(exchange, isLocalPeer(exchange)));
+            ranking.createContext("/accounts", exchange -> handle(exchange, true));
+            ranking.createContext("/sessions", exchange -> handle(exchange, true));
             // Limit concurrent password hashing on the local HTTP listener.
             ranking.setExecutor(Executors.newFixedThreadPool(4));
             System.out.println("Local HTTP accounts available on port " + PORT);
